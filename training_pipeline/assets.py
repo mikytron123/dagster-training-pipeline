@@ -1,10 +1,9 @@
 import optuna
-import pandas as pd
+import polars as pl
 from models.objective import DecisionTreeObjective, SVCObjective
 from models.utils import score_models
 from sklearn.datasets import fetch_openml
 from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import LabelBinarizer
 
 import mlflow
 from dagster import AssetIn, AssetOut, EnvVar, asset, define_asset_job, multi_asset
@@ -25,16 +24,19 @@ def setup_mlflow():
 
 
 @multi_asset(outs={"df": AssetOut(key="df"), "data_type": AssetOut(key="data_type")})
-def load_data() -> tuple[pd.DataFrame, dict]:
+def load_data() -> tuple[pl.DataFrame, dict]:
     """Load the Adult dataset and describe its feature types.
 
     Returns:
         A tuple containing the combined feature and label DataFrame, and a
         mapping of numeric and categorical feature names.
     """
-    X, y = fetch_openml(data_id=179, return_X_y=True)
-    df = pd.concat([X, y], axis="columns")
-    print(df.shape)
+    X, y = fetch_openml(data_id=179, return_X_y=True, as_frame=True)
+    X = pl.from_pandas(X)
+    y = pl.from_pandas(y.to_frame())
+    y = y.rename({y.columns[0]: "class"})
+
+    df = pl.concat([X, y], how="horizontal")
     data_type_dict = {
         "numeric_features": ["fnlwgt"],
         "categorical_features": [
@@ -60,8 +62,8 @@ def load_data() -> tuple[pd.DataFrame, dict]:
     outs={"X": AssetOut(key="X"), "y": AssetOut(key="y")},
 )
 def preprocess(
-    df: pd.DataFrame, data_type: dict[str, list[str]]
-) -> tuple[pd.DataFrame, pd.DataFrame]:
+    df: pl.DataFrame, data_type: dict[str, list[str]]
+) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Remove incomplete rows and separate features from the target.
 
     Args:
@@ -75,10 +77,10 @@ def preprocess(
     categorical_features = data_type["categorical_features"]
     numeric_features = data_type["numeric_features"]
 
-    df = df.dropna(subset=categorical_features + numeric_features)
-    df = df[df["workclass"] != "nan"]
-    y = df[["class"]]
-    X = df.drop(columns=["class"])[numeric_features + categorical_features]
+    df = df.drop_nulls(subset=categorical_features + numeric_features)
+    df = df.filter(pl.col("workclass") != "nan")
+    y = df.select("class")
+    X = df.drop(["class"])[numeric_features + categorical_features]
 
     return X, y
 
@@ -93,9 +95,9 @@ def preprocess(
     },
 )
 def train_test_splitter(
-    X: pd.DataFrame, y: pd.DataFrame
-) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Encode the target and split features and labels into training and test sets.
+    X: pl.DataFrame, y: pl.DataFrame
+) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame]:
+    """Split features and labels into training and test sets.
 
     Args:
         X: Feature DataFrame.
@@ -105,17 +107,12 @@ def train_test_splitter(
         Training features, test features, training labels, and test labels.
     """
 
-    lbl = LabelBinarizer()
-    y_vec = lbl.fit_transform(y["class"]).ravel()
+    y_series = y.to_series()
     X_train, X_test, y_train, y_test = train_test_split(
-        X, y_vec, test_size=0.1, random_state=42
+        X, y_series, test_size=0.1, random_state=42
     )
-    X_train = pd.DataFrame(X_train)
-    X_test = pd.DataFrame(X_test)
-    y_train = pd.DataFrame(y_train)
-    y_test = pd.DataFrame(y_test)
 
-    return X_train, X_test, y_train, y_test
+    return X_train, X_test, y_train.to_frame(), y_test.to_frame()
 
 
 @asset(
@@ -128,10 +125,10 @@ def train_test_splitter(
     }
 )
 def svm_optuna(
-    X_train: pd.DataFrame,
-    X_test: pd.DataFrame,
-    y_train: pd.DataFrame,
-    y_test: pd.DataFrame,
+    X_train: pl.DataFrame,
+    X_test: pl.DataFrame,
+    y_train: pl.DataFrame,
+    y_test: pl.DataFrame,
     data_type: dict[str, list[str]],
 ):
     """Optimize and evaluate an SVC model, logging results to MLflow.
@@ -144,8 +141,8 @@ def svm_optuna(
         data_type: Mapping of numeric and categorical feature names.
     """
     setup_mlflow()
-    y_test_vec = y_test[y_test.columns[0]].to_numpy()
-    y_train_vec = y_train[y_train.columns[0]].to_numpy()
+    y_test_series = y_test.to_series()
+    y_train_series = y_train.to_series()
     mlflow.sklearn.autolog(disable=True)
     with mlflow.start_run(run_name="svm_optuna", nested=True) as run:
         # Initialize the Optuna study
@@ -156,8 +153,8 @@ def svm_optuna(
         objective = SVCObjective(
             X_train=X_train,
             X_test=X_test,
-            y_train=y_train_vec,
-            y_test=y_test_vec,
+            y_train=y_train_series,
+            y_test=y_test_series,
             data_type=data_type,
         )
         study.optimize(objective, n_trials=1, show_progress_bar=True)
@@ -167,7 +164,7 @@ def svm_optuna(
 
         model = objective.create_pipeline()
         model.set_params(**study.best_params)
-        model.fit(X_train, y_train)
+        model.fit(X_train, y_train_series)
 
         run_id = run.info.run_id
         exp = mlflow.get_experiment_by_name("Training")
@@ -180,7 +177,7 @@ def svm_optuna(
         mlflow.set_active_model(model_id=model_id)
 
         mod_f1_score, mod_precision_score, mod_recall_score, mod_accuracy_score = (
-            score_models(model, X_test, y_test_vec)
+            score_models(model, X_test, y_test_series)
         )
         mlflow.log_metric(key="test_f1_score", value=mod_f1_score)
         mlflow.log_metric(key="test_precision_score", value=mod_precision_score)
@@ -198,10 +195,10 @@ def svm_optuna(
     }
 )
 def decision_tree_optuna(
-    X_train: pd.DataFrame,
-    X_test: pd.DataFrame,
-    y_train: pd.DataFrame,
-    y_test: pd.DataFrame,
+    X_train: pl.DataFrame,
+    X_test: pl.DataFrame,
+    y_train: pl.DataFrame,
+    y_test: pl.DataFrame,
     data_type: dict[str, list[str]],
 ):
     """Optimize and evaluate a decision tree model, logging results to MLflow.
@@ -215,8 +212,8 @@ def decision_tree_optuna(
     """
     setup_mlflow()
     mlflow.sklearn.autolog(disable=True)
-    y_test_vec = y_test[y_test.columns[0]].to_numpy()
-    y_train_vec = y_train[y_train.columns[0]].to_numpy()
+    y_test_series = y_test.to_series()
+    y_train_series = y_train.to_series()
     with mlflow.start_run(run_name="decision_tree_optuna", nested=True) as run:
         # Initialize the Optuna study
         study = optuna.create_study(direction="maximize")
@@ -225,8 +222,8 @@ def decision_tree_optuna(
         objective = DecisionTreeObjective(
             X_train=X_train,
             X_test=X_test,
-            y_train=y_train_vec,
-            y_test=y_test_vec,
+            y_train=y_train_series,
+            y_test=y_test_series,
             data_type=data_type,
         )
         study.optimize(objective, timeout=60 * 2, show_progress_bar=True)
@@ -236,7 +233,7 @@ def decision_tree_optuna(
 
         model = objective.create_pipeline()
         model.set_params(**study.best_params)
-        model.fit(X_train, y_train)
+        model.fit(X_train, y_train_series)
 
         run_id = run.info.run_id
         exp = mlflow.get_experiment_by_name("Training")
@@ -249,7 +246,7 @@ def decision_tree_optuna(
         mlflow.set_active_model(model_id=model_id)
         # mlflow.sklearn.log_model(model,"model")
         mod_f1_score, mod_precision_score, mod_recall_score, mod_accuracy_score = (
-            score_models(model, X_test, y_test_vec)
+            score_models(model, X_test, y_test_series)
         )
 
         mlflow.log_metric(key="test_f1_score", value=mod_f1_score)
@@ -274,14 +271,6 @@ def register_best_model():
     best_model_id = models["model_id"].item()
     model_uri = f"models:/{best_model_id}"
     mlflow.register_model(model_uri=model_uri, name="best_model")
-    # runs = mlflow.search_runs(
-    #     experiment_names=["Training"], filter_string="metrics.test_f1_score > 0"
-    # )
-    # runs = runs.sort_values(["metrics.test_balanced_accuracy_score"], ascending=False)
-    # best_artifact_uri = runs.iloc[0, runs.columns.get_loc("artifact_uri")]
-    # best_run_id = runs.iloc[0, runs.columns.get_loc("run_id")]
-    # model_uri = f"runs:/{best_run_id}{best_artifact_uri.split(best_run_id)[-1]}"
-    # mlflow.register_model(model_uri=model_uri, name="best_model")
 
 
 train_model_pipeline = define_asset_job(

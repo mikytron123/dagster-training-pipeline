@@ -1,7 +1,7 @@
 dagster
 dagster-postgres
 dagster-docker
-pandas
+polars
 pyarrow
 scikit-learn
 boto3

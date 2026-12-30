@@ -2,7 +2,7 @@ import json
 import pathlib
 from typing import override
 
-import pandas as pd
+import polars as pl
 from dagster._utils.cached_method import cached_method
 
 from dagster import (
@@ -41,7 +41,7 @@ class InnerIOManager(IOManager):
     def load_input(
         self, context: InputContext
     ) -> (
-        pd.DataFrame | dict | None
+        pl.DataFrame | dict | None
     ):  # pyright: ignore[reportMissingTypeArgument,reportUnknownParameterType]
         """Load an asset from S3 as JSON or Parquet.
 
@@ -68,7 +68,7 @@ class InnerIOManager(IOManager):
         self,
         context: OutputContext,
         obj: (
-            dict | pd.DataFrame | None
+            dict | pl.DataFrame | pl.Series | None
         ),  # pyright: ignore[reportMissingTypeArgument,reportUnknownParameterType]
     ):
         """Persist a supported asset object to S3.
@@ -91,8 +91,8 @@ class InnerIOManager(IOManager):
                 Key=obj_name, file_path=path, content_type="text/json"
             )
 
-        elif isinstance(obj, (pd.DataFrame, pd.Series)):
-            if isinstance(obj, pd.Series):
+        elif isinstance(obj, (pl.DataFrame, pl.Series)):
+            if isinstance(obj, pl.Series):
                 obj = obj.to_frame()
             obj_name = f"{self._get_asset_path(context)}.parquet"
             self.s3_client.save_dataframe(obj, obj_name)
@@ -120,7 +120,7 @@ class S3ParquetIOManager(ConfigurableIOManager):
     def load_input(
         self, context: InputContext
     ) -> (
-        dict | pd.DataFrame | None
+        dict | pl.DataFrame | None
     ):  # pyright: ignore[reportMissingTypeArgument,reportUnknownParameterType]
         """Load an asset through the configured inner IO manager.
 
@@ -139,7 +139,7 @@ class S3ParquetIOManager(ConfigurableIOManager):
         self,
         context: OutputContext,
         obj: (
-            dict | pd.DataFrame | None
+            dict | pl.DataFrame | pl.Series | None
         ),  # pyright: ignore[reportMissingTypeArgument,reportUnknownParameterType]
     ):
         """Delegate persistence of an asset to the inner IO manager.

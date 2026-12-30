@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 import boto3
-import pandas as pd
+import polars as pl
 from types_boto3_s3.client import S3Client
 from types_boto3_s3.type_defs import ObjectTypeDef
 
@@ -42,18 +42,18 @@ class S3_Client:
         return f"s3://{bucket}/{key}"
 
     def _storage_options(self) -> dict[str, str]:
-        """Return credentials and endpoint settings for pandas S3 access.
+        """Return credentials and endpoint settings for Polars S3 access.
 
         Returns:
-            Storage options for pandas Parquet operations.
+            Storage options for Polars Parquet operations.
         """
         return {
-            "key": self.rustfs_access_key,
-            "secret": self.rustfs_secret_key,
+            "access_key_id": self.rustfs_access_key,
+            "secret_access_key": self.rustfs_secret_key,
             "endpoint_url": f"http://{self.rustfs_host}:{self.rustfs_port}",
         }
 
-    def save_dataframe(self, df: pd.DataFrame, filename: str) -> None:
+    def save_dataframe(self, df: pl.DataFrame, filename: str) -> None:
         """Save a DataFrame as a Parquet object in the configured bucket.
 
         Args:
@@ -109,7 +109,7 @@ class S3_Client:
             print(e)
             raise
 
-    def read_dataframe(self, Key: str) -> pd.DataFrame:
+    def read_dataframe(self, Key: str) -> pl.DataFrame:
         """Read a Parquet object from the configured S3 bucket.
 
         Args:
@@ -120,7 +120,7 @@ class S3_Client:
         """
         s3_path = self._s3_uri(self.bucket, Key)
 
-        df = pd.read_parquet(s3_path, storage_options=self._storage_options())
+        df = pl.read_parquet(s3_path, storage_options=self._storage_options())
 
         return df
 

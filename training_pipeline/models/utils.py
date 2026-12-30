@@ -1,5 +1,5 @@
 import numpy as np
-import pandas as pd
+import polars as pl
 from sklearn.metrics import (
     balanced_accuracy_score,
     f1_score,
@@ -11,8 +11,8 @@ from sklearn.pipeline import Pipeline
 
 def score_models(
     model: Pipeline,
-    X: pd.DataFrame,
-    y: np.typing.NDArray,  # pyright: ignore[reportMissingTypeArgument,reportUnknownMemberType,reportUnknownParameterType]
+    X: pl.DataFrame,
+    y: pl.Series,
 ) -> tuple[float, float, float, float]:
     """Calculate classification metrics for a fitted model.
 

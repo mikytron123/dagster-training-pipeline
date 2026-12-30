@@ -5,7 +5,7 @@ from typing import override
 
 import numpy as np
 import optuna as opt
-import pandas as pd
+import polars as pl
 from sklearn.compose import ColumnTransformer
 from sklearn.model_selection import StratifiedKFold, cross_val_score
 from sklearn.pipeline import Pipeline
@@ -18,10 +18,10 @@ import mlflow
 
 @dataclass
 class Objective(ABC):
-    X_train: pd.DataFrame
-    X_test: pd.DataFrame
-    y_train: np.ndarray
-    y_test: np.ndarray
+    X_train: pl.DataFrame
+    X_test: pl.DataFrame
+    y_train: pl.Series
+    y_test: pl.Series
     data_type: dict[str, list[str]]
 
     @abstractmethod
